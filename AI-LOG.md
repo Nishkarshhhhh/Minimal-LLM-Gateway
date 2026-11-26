@@ -1,8 +1,6 @@
-======================================================================
 PROJECT JOURNAL: MINIMAL LLM GATEWAY
 Date: November 26, 2026
 Tools: Gemini (architecture & debugging), Google Antigravity IDE (code generation)
-======================================================================
 
 [ Entry 1: Planning & Setup ]
 
