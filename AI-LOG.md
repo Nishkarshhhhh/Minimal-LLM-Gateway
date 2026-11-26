@@ -1,29 +1,73 @@
-AI Usage Log - Minimal LLM Gateway
+======================================================================
+PROJECT JOURNAL: MINIMAL LLM GATEWAY
+Date: November 26, 2026
+Tools: Gemini (architecture & debugging), Google Antigravity IDE (code generation)
+======================================================================
 
-Tools Used
-Gemini for planning the architecture, talking through concurrency edge cases, and writing prompts.
-Google Antigravity IDE for generating the TypeScript boilerplate, Prisma schema, middleware, and Jest tests.
+[ Entry 1: Planning & Setup ]
 
-How I Worked
-Instead of asking the AI to dump the whole project in one go, I broke the build into 10 small steps (setup, database schema, auth, atomic daily budgets, mock/OpenAI providers, usage logs, retries, Redis rate limiting, tests, and Docker). After each step, I ran tsc and tested the endpoints locally in PowerShell before moving to the next part.
+    Before writing any code, I used Gemini to map out the request lifecycle and
+    figure out how to handle concurrency without overcomplicating the stack.
+    Instead of generating the entire project in one prompt, I broke the build
+    into 10 smaller stages (setup, Prisma schema, auth, atomic daily budgets,
+    provider adapters, usage tracking, retries, Redis rate limiting, tests, and
+    Docker) and verified each piece locally with tsc and PowerShell.
 
-Notes & Fixes Along the Way
+    Hit a small snag early on: Windows saved my initial environment file as
+    .env.txt instead of .env, so Prisma couldn't find DATABASE_URL. Fixed the
+    filename and double-checked .gitignore so local secrets never get tracked.
 
-1. Windows .env file issue
-When I first created .env in Windows, Prisma could not find the database URL because the file actually got saved as .env.txt. Renamed it properly and updated .gitignore so secrets stay out of git.
 
-2. SQL column names in raw upsert query
-For the daily request limit, I wanted an atomic PostgreSQL upsert so parallel requests would not bypass the quota. The first draft of the raw SQL query used camelCase column names from the Prisma model, which would fail against the actual snake_case columns created in migration.sql (api_key_id, usage_date, request_count, daily_limit). Checked the generated migration file and fixed the SQL column names before running it.
+[ Entry 2: Atomic Daily Quotas & SQL Column Mismatch ]
 
-3. Middleware order bugs
-During local testing with malformed JSON, the error response returned requestId as "unknown" because express.json() was mounted before requestIdMiddleware in app.ts. Moved requestIdMiddleware to the very top of the middleware chain so even JSON parse errors get a proper request ID.
-Also noticed that if a client sent an invalid request body (like stream: true), the budget middleware was running before body validation and burning a daily request slot. Reordered the route middleware to auth -> rateLimit -> validateBody -> budget so bad requests fail early without touching the quota.
+    To stop parallel requests from bypassing the daily request limit, I needed
+    an atomic PostgreSQL upsert rather than a separate SELECT followed by an
+    UPDATE. Antigravity's first draft of the raw SQL query used camelCase field
+    names from the Prisma schema (apiKeyId, requestCount).
 
-4. PowerShell curl quoting
-Windows PowerShell kept breaking JSON strings when passing them to curl.exe, which actually helped verify that the global error handler catches SyntaxError and returns a clean 400 INVALID_JSON response. Switched to Invoke-RestMethod and Invoke-WebRequest -UseBasicParsing for manual testing.
+    When I checked the generated migration.sql file, the actual database columns
+    were snake_case (api_key_id, usage_date, request_count, daily_limit). I
+    caught the mismatch before running it, updated the raw query to match the
+    exact column names, and verified the upsert under load.
 
-5. Deterministic testing for retries and timeouts
-To verify the single transient retry and timeout behavior without relying on flaky external APIs, I added two test triggers in MockProvider (__SIMULATE_TRANSIENT_ONCE__ and __SIMULATE_TIMEOUT__). That let me confirm in Jest that a 502 on the first attempt retries once and succeeds, and that 10 concurrent requests against a limit of 3 allow strictly 3 through.
 
-6. Docker startup port conflict
-When testing docker compose up --build, the Redis and gateway containers failed to bind ports 6379 and 3000 because my local dev server and standalone Phase 1 containers were still running. Stopped those first, verified prisma migrate deploy ran cleanly on container boot, and checked GET /health.
+[ Entry 3: Middleware Order Bugs ]
+
+    While testing malformed JSON payloads locally, the API returned "unknown"
+    for the requestId because express.json() was mounted before
+    requestIdMiddleware in app.ts. Moving requestIdMiddleware to the top of the
+    pipeline fixed it so even JSON syntax errors carry a proper trace ID.
+
+    I also noticed that invalid chat payloads (like stream: true) were hitting
+    budgetMiddleware before body validation and wasting a daily quota slot.
+    Reordered the route pipeline to:
+
+        auth -> rateLimit -> validateBody -> budget
+
+    Now bad payloads get rejected immediately at 400 without touching Postgres.
+
+
+[ Entry 4: Local Testing & Deterministic Failure Triggers ]
+
+    Windows PowerShell kept stripping double quotes when passing JSON strings
+    to curl.exe. Ironically, that proved the global error handler catches JSON
+    SyntaxErrors cleanly and returns 400 INVALID_JSON. Switched to PowerShell's
+    Invoke-RestMethod and Invoke-WebRequest -UseBasicParsing for manual checks.
+
+    To test retries and timeouts reliably without depending on flaky external
+    APIs, I added two triggers inside MockProvider:
+        1. __SIMULATE_TRANSIENT_ONCE__ (fails with 502 on try 1, succeeds on retry)
+        2. __SIMULATE_TIMEOUT__ (holds the request until AbortController fires)
+
+    That made it straightforward to write Jest + Supertest integration tests
+    covering retry recovery, 504 timeouts, Redis rate limits, and 10 parallel
+    requests racing against a daily limit of 3.
+
+
+[ Entry 5: Docker Compose Verification ]
+
+    Running docker compose up --build failed on the first try because ports
+    3000 and 6379 were already bound by my local dev server and standalone
+    containers from earlier testing. Stopped the local processes, brought the
+    Compose stack up cleanly, verified that prisma migrate deploy ran on boot,
+    and confirmed GET /health returned 200 OK.
